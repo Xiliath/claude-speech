@@ -6,6 +6,8 @@ A Model Context Protocol (MCP) server that provides Microsoft Azure Text-to-Spee
 
 - **Text-to-Speech (TTS)**: Convert text to natural-sounding speech using Azure's neural voices
 - **Speech-to-Text (STT)**: Transcribe audio files to text with high accuracy
+- **Real-time Microphone Recognition**: Record and transcribe speech directly from your microphone in real-time
+- **Continuous Recognition**: Support for longer recordings with multiple phrases
 - **Voice Discovery**: List and explore available voices with filtering by locale
 - **Multi-language Support**: Support for dozens of languages and locales
 - **Neural Voices**: Access to high-quality neural voice models
@@ -15,6 +17,12 @@ A Model Context Protocol (MCP) server that provides Microsoft Azure Text-to-Spee
 - Node.js 18.0.0 or higher
 - An Azure account with Speech Services enabled
 - Azure Speech Service subscription key and region
+- For microphone recording:
+  - **Linux**: ALSA tools (`sudo apt-get install alsa-utils` on Debian/Ubuntu)
+  - **macOS/Windows**: SoX audio library
+    - macOS: `brew install sox`
+    - Windows: Download from [SoX SourceForge](https://sourceforge.net/projects/sox/)
+  - A working microphone connected to your system
 
 ### Getting Azure Credentials
 
@@ -112,7 +120,31 @@ Transcribe speech from an audio file.
 Transcribe the audio file at ./recording.wav
 ```
 
-### 3. list_voices
+### 3. recognize_from_microphone
+
+Record audio from your system microphone and transcribe it in real-time.
+
+**Parameters:**
+- `duration` (optional): Recording duration in seconds (1-60). Default: 10 seconds
+- `language` (optional): Language code (e.g., 'en-US'). Default: 'en-US'
+- `continuous` (optional): Enable continuous recognition for multiple phrases. Default: false
+
+**Examples:**
+```
+Record from my microphone for 5 seconds and transcribe what I say
+
+Listen to my microphone for 30 seconds using continuous recognition
+
+Transcribe from microphone in Spanish for 15 seconds
+```
+
+**Notes:**
+- Single-phrase mode (`continuous: false`): Recognizes one phrase and stops
+- Continuous mode (`continuous: true`): Recognizes all speech during the recording duration
+- Requires ALSA (Linux) or SoX (macOS/Windows) to be installed
+- Make sure your microphone is properly connected and configured
+
+### 4. list_voices
 
 List all available voices, optionally filtered by locale.
 
@@ -194,6 +226,29 @@ For best results with speech-to-text:
 - 16-bit PCM encoding
 - 16 kHz or 8 kHz sample rate
 - Mono channel
+
+### Microphone Recognition Issues
+
+**"Microphone error" or recording fails:**
+- **Linux**: Ensure ALSA tools are installed (`sudo apt-get install alsa-utils`)
+- **macOS**: Install SoX via Homebrew (`brew install sox`)
+- **Windows**: Download and install SoX from SourceForge
+- Verify your microphone is connected and working
+- Check system audio permissions
+- Test your microphone with other applications first
+
+**"No speech could be recognized from the microphone":**
+- Speak clearly and close to the microphone
+- Check your microphone volume/sensitivity settings
+- Reduce background noise
+- Try increasing the `duration` parameter
+- Use `continuous: true` for longer recordings
+
+**Recording quality issues:**
+- Ensure your microphone is properly configured at 16kHz sample rate
+- Check for background noise and echo
+- Use a quality microphone for best results
+- Position microphone 6-12 inches from your mouth
 
 ## License
 

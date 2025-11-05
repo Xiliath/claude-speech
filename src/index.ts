@@ -11,6 +11,7 @@ import { z } from "zod";
 import { promises as fs } from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { Microphone } from "node-microphone";
 
 // Get environment variables
 const AZURE_SPEECH_KEY = process.env.AZURE_SPEECH_KEY;
@@ -64,6 +65,29 @@ const listVoicesSchema = z.object({
     .optional()
     .describe(
       "Optional locale to filter voices (e.g., 'en-US', 'es-ES'). If not provided, lists all available voices."
+    ),
+});
+
+const microphoneRecognitionSchema = z.object({
+  duration: z
+    .number()
+    .min(1)
+    .max(60)
+    .optional()
+    .describe(
+      "Optional recording duration in seconds (1-60). Defaults to 10 seconds."
+    ),
+  language: z
+    .string()
+    .optional()
+    .describe(
+      "Optional language code (e.g., 'en-US', 'es-ES'). Defaults to 'en-US'."
+    ),
+  continuous: z
+    .boolean()
+    .optional()
+    .describe(
+      "Enable continuous recognition for longer recordings. Returns all recognized phrases. Defaults to false."
     ),
 });
 
@@ -191,6 +215,149 @@ async function speechToText(
   });
 }
 
+// Microphone real-time recognition
+async function recognizeFromMicrophone(
+  duration?: number,
+  language?: string,
+  continuous?: boolean
+): Promise<string> {
+  const recordingDuration = (duration || 10) * 1000; // Convert to milliseconds
+  const lang = language || "en-US";
+  const useContinuous = continuous || false;
+
+  const speechConfig = sdk.SpeechConfig.fromSubscription(
+    AZURE_SPEECH_KEY!,
+    AZURE_SPEECH_REGION!
+  );
+  speechConfig.speechRecognitionLanguage = lang;
+
+  // Create push stream with audio format (16kHz, 16-bit, mono PCM)
+  const audioFormat = sdk.AudioStreamFormat.getWaveFormatPCM(16000, 16, 1);
+  const pushStream = sdk.AudioInputStream.createPushStream(audioFormat);
+  const audioConfig = sdk.AudioConfig.fromStreamInput(pushStream);
+  const recognizer = new sdk.SpeechRecognizer(speechConfig, audioConfig);
+
+  // Initialize microphone
+  const microphone = new Microphone({
+    rate: 16000,
+    channels: 1,
+    bitwidth: 16,
+    encoding: "signed-integer",
+  });
+
+  const recognizedPhrases: string[] = [];
+  let isRecording = false;
+
+  return new Promise((resolve, reject) => {
+    let recordingTimeout: NodeJS.Timeout;
+
+    // Handle microphone data
+    const micStream = microphone.startRecording();
+    isRecording = true;
+
+    micStream.on("data", (data: Buffer) => {
+      if (isRecording) {
+        pushStream.write(data);
+      }
+    });
+
+    micStream.on("error", (error: Error) => {
+      isRecording = false;
+      microphone.stopRecording();
+      pushStream.close();
+      recognizer.close();
+      reject(new Error(`Microphone error: ${error.message}`));
+    });
+
+    // Handle continuous recognition
+    if (useContinuous) {
+      recognizer.recognized = (s, e) => {
+        if (e.result.reason === sdk.ResultReason.RecognizedSpeech && e.result.text) {
+          recognizedPhrases.push(e.result.text);
+        }
+      };
+
+      recognizer.canceled = (s, e) => {
+        isRecording = false;
+        microphone.stopRecording();
+        pushStream.close();
+        recognizer.stopContinuousRecognitionAsync();
+
+        if (e.reason === sdk.CancellationReason.Error) {
+          reject(new Error(`Recognition canceled: ${e.errorDetails}`));
+        }
+      };
+
+      recognizer.startContinuousRecognitionAsync(
+        () => {
+          console.error("Continuous recognition started");
+        },
+        (error) => {
+          isRecording = false;
+          microphone.stopRecording();
+          pushStream.close();
+          reject(new Error(`Failed to start recognition: ${error}`));
+        }
+      );
+
+      // Stop after duration
+      recordingTimeout = setTimeout(() => {
+        isRecording = false;
+        microphone.stopRecording();
+        pushStream.close();
+
+        recognizer.stopContinuousRecognitionAsync(
+          () => {
+            recognizer.close();
+            if (recognizedPhrases.length > 0) {
+              resolve(recognizedPhrases.join(" "));
+            } else {
+              resolve("No speech was recognized during the recording.");
+            }
+          },
+          (error) => {
+            recognizer.close();
+            reject(new Error(`Failed to stop recognition: ${error}`));
+          }
+        );
+      }, recordingDuration);
+    } else {
+      // Single recognition mode
+      recordingTimeout = setTimeout(() => {
+        isRecording = false;
+        microphone.stopRecording();
+        pushStream.close();
+      }, recordingDuration);
+
+      recognizer.recognizeOnceAsync(
+        (result) => {
+          clearTimeout(recordingTimeout);
+          isRecording = false;
+          microphone.stopRecording();
+          pushStream.close();
+          recognizer.close();
+
+          if (result.reason === sdk.ResultReason.RecognizedSpeech) {
+            resolve(result.text);
+          } else if (result.reason === sdk.ResultReason.NoMatch) {
+            resolve("No speech could be recognized from the microphone.");
+          } else {
+            reject(new Error(`Recognition failed: ${result.errorDetails}`));
+          }
+        },
+        (error) => {
+          clearTimeout(recordingTimeout);
+          isRecording = false;
+          microphone.stopRecording();
+          pushStream.close();
+          recognizer.close();
+          reject(new Error(`Speech recognition error: ${error}`));
+        }
+      );
+    }
+  });
+}
+
 // List available voices
 async function listVoices(locale?: string): Promise<string> {
   const speechConfig = sdk.SpeechConfig.fromSubscription(
@@ -298,6 +465,33 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           },
         },
       },
+      {
+        name: "recognize_from_microphone",
+        description:
+          "Record audio from the system microphone and transcribe it in real-time using Microsoft Azure Speech-to-Text service. Supports both single-phrase recognition and continuous recognition for longer recordings. Returns the transcribed text. Requires a microphone connected to the system and appropriate audio recording software (ALSA on Linux, SoX on Windows/macOS).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            duration: {
+              type: "number",
+              description:
+                "Optional recording duration in seconds (1-60). Defaults to 10 seconds. The recording will automatically stop after this duration.",
+              minimum: 1,
+              maximum: 60,
+            },
+            language: {
+              type: "string",
+              description:
+                "Optional language code (e.g., 'en-US', 'es-ES', 'fr-FR'). Defaults to 'en-US'.",
+            },
+            continuous: {
+              type: "boolean",
+              description:
+                "Enable continuous recognition mode for longer recordings with multiple phrases. When true, recognizes all speech during the recording duration and returns all phrases. When false (default), recognizes a single phrase and stops.",
+            },
+          },
+        },
+      },
     ],
   };
 });
@@ -345,6 +539,23 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             {
               type: "text",
               text: `Available voices:\n${result}`,
+            },
+          ],
+        };
+      }
+
+      case "recognize_from_microphone": {
+        const validated = microphoneRecognitionSchema.parse(args);
+        const result = await recognizeFromMicrophone(
+          validated.duration,
+          validated.language,
+          validated.continuous
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Transcription from microphone: ${result}`,
             },
           ],
         };
